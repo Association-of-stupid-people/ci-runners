@@ -28,19 +28,24 @@ install -d -o 1001 -g 1001 /var/lib/bibg-ci/npm-cache
 install -d /var/lib/bibg-ci/heavy-docker
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
-# Secret <name> holds the token for <url>. Created when missing or empty (one with a token or GitHub App keys is left
-# alone); GH_PAT replaces the whole main secret arc-github (App keys too), and no other. Returns 1 when the secret is
+# Secret <name> holds the token for <url>. Created when missing or empty (one with a token or GitHub App keys is
+# kept); GH_PAT replaces the whole main secret arc-github (App keys too), and no other. Returns 1 when the secret is
 # missing and no PAT is given (no terminal, or an empty answer). Any other failure exits: callers test the result,
 # so set -e is off here.
 ensure_pat() { # <secret name> <config url>
-  local name=$1 url=$2 pat= found verb=create hint="empty = skip what uses it"
+  local name=$1 url=$2 pat='' found verb=create hint="empty = skip what uses it"
   [ "$name" = arc-github ] && { pat=${GH_PAT:-}; hint=required; }
   if [ -z "$pat" ]; then
     # Counts the bytes of the stored credential without keeping it in a variable.
     found=$(kubectl -n "$NS" get secret "$name" --ignore-not-found \
       -o jsonpath='{.data.github_token}{.data.github_app_id}' | wc -c) ||
       { echo "cannot read secret $name" >&2; exit 1; }
-    [ "$found" -gt 0 ] && return 0
+    if [ "$found" -gt 0 ]; then
+      # Older versions stored it with apply, which also left a copy of the token in the last-applied annotation.
+      kubectl -n "$NS" annotate secret "$name" kubectl.kubernetes.io/last-applied-configuration- >/dev/null ||
+        echo "warning: secret $name may still hold an old token in its last-applied annotation" >&2
+      return 0
+    fi
     # Prompt instead of an env var so the token stays out of shell history.
     if [ -t 0 ]; then
       read -rsp "GitHub PAT for $url (secret $name, $hint; which token: see README): " pat || pat=; echo
@@ -49,9 +54,9 @@ ensure_pat() { # <secret name> <config url>
     fi
     [ -n "$pat" ] || return 1
   fi
-  # Not apply: it would copy the token into the last-applied annotation (shown by `kubectl describe`), and over an
-  # existing `kubectl create`d secret it merges, keeping App keys next to the token, which ARC rejects. An existing
-  # secret is replaced whole.
+  # Not apply: it would copy the token into the last-applied annotation, which dashboards that hide secret values
+  # still show, and over an existing `kubectl create`d secret it merges, keeping App keys next to the token, which
+  # ARC rejects. An existing secret is replaced whole.
   kubectl -n "$NS" get secret "$name" -o name >/dev/null 2>&1 && verb=replace
   # Via stdin so the token never shows up in the process list.
   printf %s "$pat" | kubectl -n "$NS" create secret generic "$name" --from-file=github_token=/dev/stdin \
