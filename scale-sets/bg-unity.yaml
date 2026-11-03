@@ -1,0 +1,105 @@
+# Runner scale set `bg-unity`: Unity builds in Docker (ci-sdk `unity-build` action, mode: docker), registered at
+# the repo given for it in SCALE_SET_URLS (config.local.env) with its own token. One job at a time; Docker data is
+# kept across jobs, so each Unity editor image (5-13 GB compressed) is pulled once per version and the Gradle cache
+# volume survives. Every job trusts what earlier jobs left there: keep it to repos with the same writers.
+# Install/upgrade with install.sh on the runner host.
+githubConfigSecret: arc-github-bg-unity
+runnerScaleSetName: bg-unity
+minRunners: 0
+maxRunners: 1
+
+template:
+  spec:
+    # A cancelled build's container gets up to 5 min (its --stop-timeout) to stop Unity and return the license
+    # seat while dockerd shuts down (preStop below); a shorter grace would SIGKILL it with the seat still taken.
+    terminationGracePeriodSeconds: 330
+    initContainers:
+      - name: init-dind-externals
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["cp", "-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
+        volumeMounts:
+          - name: dind-externals
+            mountPath: /home/runner/tmpDir
+      # Native sidecar: the runner starts only after `docker info` succeeds. The Unity container runs inside this
+      # daemon, so its limits bound the whole build (editor import, IL2CPP, Gradle).
+      - name: dind
+        image: docker:29-dind
+        restartPolicy: Always
+        # /var/lib/docker is a host dir kept across jobs (Unity images, Gradle volume). An ephemeral pod can start
+        # while the previous one is still stopping; flock keeps two daemons off the same data dir.
+        command: ["flock", "/var/lib/docker/.arc.lock", "dockerd-entrypoint.sh"]
+        # Pod network (flannel) has MTU 1450; Docker's bridges default to 1500, so large packets from job
+        # containers (e.g. git fetch) are dropped and connections reset. Match the pod MTU on every network.
+        args: ["dockerd", "--host=unix:///var/run/docker.sock", "--group=123", "--mtu=1450",
+               "--default-network-opt=bridge=com.docker.network.driver.mtu=1450"]
+        securityContext:
+          privileged: true
+        resources:
+          # Memory request = limit so node memory pressure never evicts a build halfway. Raise it if Unity or
+          # Gradle gets OOM-killed (job fails as "runner lost" or exit code 137).
+          requests: { cpu: "2", memory: 10Gi }
+          limits: { cpu: "12", memory: 10Gi }
+        # Before the runner starts, drop containers/networks a hard-killed previous job left behind
+        # (leaked networks would exhaust Docker's address pools). Images and named volumes are kept while the
+        # disk has room for one more Unity image and a full workspace (65 GiB) plus 15% of the disk to spare
+        # (k3s evicts pods at 10-15% free). Otherwise every image and the build cache go (jobs pull what they need
+        # again), so a new Unity version cannot fill the disk, which would make k3s evict every runner pod on the
+        # node. A prune that big can take minutes, hence the long timeout.
+        startupProbe:
+          exec:
+            command:
+              - sh
+              - -c
+              - >-
+                docker info >/dev/null && docker container prune -f && docker network prune -f &&
+                if df -Pk /var/lib/docker | awk 'NR==2 {exit !($4 < 68157440 + $2 * 15 / 100)}'; then
+                docker image prune -af && docker builder prune -af; fi
+          # Up to 15 min: dockerd may first wait for the lock while the previous pod stops (up to its 330 s
+          # grace), then prune. Giving up sooner restarts dind, which can then start dockerd on the shared data
+          # dir just before it is SIGKILLed.
+          failureThreshold: 180
+          periodSeconds: 5
+          timeoutSeconds: 600
+        lifecycle:
+          preStop:
+            exec:
+              # flock is PID 1 and ignores SIGTERM: stop dockerd cleanly so the data dir is never left mid-write.
+              command: ["sh", "-c", "kill -TERM $(cat /var/run/docker.pid) 2>/dev/null; while [ -e /var/run/docker.pid ]; do sleep 1; done"]
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
+          - name: dind-sock
+            mountPath: /var/run
+          - name: dind-externals
+            mountPath: /home/runner/externals
+          - name: docker-data
+            mountPath: /var/lib/docker
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        env:
+          - name: DOCKER_HOST
+            value: unix:///var/run/docker.sock
+          - name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS
+            value: "120"
+        resources:
+          requests: { cpu: 100m, memory: 256Mi }
+          limits: { cpu: "1", memory: 1Gi }
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
+          - name: dind-sock
+            mountPath: /var/run
+    volumes:
+      # Checkout + Library (re-imported every job) + build output. Past this size the pod alone is evicted.
+      - name: work
+        emptyDir: { sizeLimit: 30Gi }
+      - name: dind-sock
+        emptyDir: {}
+      - name: dind-externals
+        emptyDir: {}
+      - name: docker-data
+        hostPath:
+          path: /var/lib/bibg-ci/unity-docker
+          type: DirectoryOrCreate
