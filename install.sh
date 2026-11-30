@@ -114,7 +114,7 @@ for s in ${CI_SIZES-}; do
   # maxRunners and minRunners must stay --set (int): as a string maxRunners is dropped (= unlimited), and the chart compares
   # them with gt, which fails for a file value (float64) next to a --set value (int64).
   helm upgrade --install "$name" --namespace "$NS" --version "$ARC_VERSION" -f sized.yaml \
-    --set githubConfigUrl="$GITHUB_CONFIG_URL" --set runnerScaleSetName="$name" --set maxRunners="$max" \
+    --set githubConfigUrl="$GITHUB_CONFIG_URL" --set runnerScaleSetName="$name" --set maxRunners="$max" --set minRunners=0 \
     --set-string template.spec.resources.requests.cpu="$c" --set-string template.spec.resources.limits.cpu="$c" \
     --set-string template.spec.resources.requests.memory="${g}Gi" \
     --set-string template.spec.resources.limits.memory="${g}Gi" "$CHART"
