@@ -111,7 +111,8 @@ for s in ${CI_SIZES-}; do
   max=$(( alloc_mib / (g * 1024) ))
   if [ $(( cpu_m / (c * 1000) )) -lt "$max" ]; then max=$(( cpu_m / (c * 1000) )); fi
   [ "$max" -ge 1 ] || { echo "skip $name: node has only ${cpu_m}m CPU / ${alloc_mib} MiB allocatable" >&2; continue; }
-  # maxRunners must stay --set (int): as a string the chart drops it, which means unlimited.
+  # maxRunners and minRunners must stay --set (int): as a string maxRunners is dropped (= unlimited), and the chart compares
+  # them with gt, which fails for a file value (float64) next to a --set value (int64).
   helm upgrade --install "$name" --namespace "$NS" --version "$ARC_VERSION" -f sized.yaml \
     --set githubConfigUrl="$GITHUB_CONFIG_URL" --set runnerScaleSetName="$name" --set maxRunners="$max" \
     --set-string template.spec.resources.requests.cpu="$c" --set-string template.spec.resources.limits.cpu="$c" \
