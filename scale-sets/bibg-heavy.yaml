@@ -31,8 +31,8 @@ template:
           privileged: true
         resources:
           # request = limit so node memory pressure never evicts a build mid-compile.
-          requests: { cpu: "2", memory: 8Gi }
-          limits: { cpu: "10", memory: 8Gi }
+          requests: { cpu: "2", memory: 5Gi }
+          limits: { cpu: "10", memory: 5Gi }
         # Before the runner starts, drop containers/networks a hard-killed previous job left behind
         # (leaked networks would exhaust Docker's address pools); named volumes are kept.
         startupProbe:
